@@ -1,0 +1,39 @@
+#!/bin/bash
+set -euo pipefail
+
+# === USER INPUT ===
+lsblk
+read -rp "[?] Target disk (e.g. sda, vda, nvme0n1): " DISK
+DISK="/dev/$DISK"
+EFI="${DISK}1"
+CRYPT="${DISK}2"
+MAPPER="cryptroot"
+ROOTFS_URL="https://mirror.dotsrc.org/voidlinux/live/current/void-x86_64-ROOTFS-20250202.tar.xz"
+
+# === PARTITION & ENCRYPTION ===
+sgdisk --zap-all "$DISK"
+sgdisk -n1:0:+512M -t1:ef00 -c1:"EFI" "$DISK"
+sgdisk -n2:0:0     -t2:8300 -c2:"cryptroot" "$DISK"
+
+mkfs.vfat -F32 "$EFI"
+echo "[+] Set LUKS passphrase:"
+cryptsetup luksFormat --type luks1 "$CRYPT"
+cryptsetup open "$CRYPT" "$MAPPER"
+mkfs.ext4 /dev/mapper/"$MAPPER"
+
+mount /dev/mapper/"$MAPPER" /mnt
+mkdir -p /mnt/boot/efi
+mount "$EFI" /mnt/boot/efi
+
+# === ROOTFS EXTRACT ===
+curl -L "$ROOTFS_URL" | tar -xJf - -C /mnt --strip-components=1
+
+# === CHROOT PREP ===
+for dir in dev proc sys run; do
+    mount --rbind /$dir /mnt/$dir
+    mount --make-rslave /mnt/$dir
+done
+cp /etc/resolv.conf /mnt/etc/
+cp v2 /mnt/v2 
+chmod +x /mnt/v2 
+chroot /mnt bash v2 && rm /mnt/v2
